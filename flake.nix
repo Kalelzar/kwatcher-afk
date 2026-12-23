@@ -44,19 +44,32 @@
     kw-zettel.inputs.kw-nix.follows = "kw-nix";
   };
 
-  outputs = inputs: inputs.kw-nix.lib.mkKwApp {
-    inherit (inputs) self;
-    name = "kwatcher-afk";
-    mainProgram = "kwatcher-afk";
-    packagesDir = "vendor";
-    deps = [
-      inputs.kw-core inputs.kw-runtime inputs.kw-amqp inputs.kw-cache
-      inputs.kw-cron inputs.kw-signal inputs.kw-protocol inputs.kw-http
-      inputs.kw-http-client inputs.kw-auth-oidc inputs.kw-http-template
-      inputs.kw-kwev inputs.kw-docgen inputs.kw-docgen-amqp
-      inputs.kw-docgen-cron inputs.kw-docgen-http inputs.kw-zettel
-    ];
-    # Placeholder: refresh with kw-nix/scripts/update-deps-hash.sh.
-    depsHash = "sha256-VM7wSpc/vOxauVWXAiGPUod7EKpirB7hrzl3whDbjrg=";
-  };
+  outputs = inputs:
+    let
+      base = inputs.kw-nix.lib.mkKwApp {
+        inherit (inputs) self;
+        name = "kwatcher-afk";
+        mainProgram = "kwatcher-afk";
+        packagesDir = "vendor";
+        deps = [
+          inputs.kw-core inputs.kw-runtime inputs.kw-amqp inputs.kw-cache
+          inputs.kw-cron inputs.kw-signal inputs.kw-protocol inputs.kw-http
+          inputs.kw-http-client inputs.kw-auth-oidc inputs.kw-http-template
+          inputs.kw-kwev inputs.kw-docgen inputs.kw-docgen-amqp
+          inputs.kw-docgen-cron inputs.kw-docgen-http inputs.kw-zettel
+        ];
+        # Placeholder: refresh with kw-nix/scripts/update-deps-hash.sh.
+        depsHash = "sha256-VM7wSpc/vOxauVWXAiGPUod7EKpirB7hrzl3whDbjrg=";
+      };
+      lib = inputs.kw-nix.inputs.nixpkgs.lib;
+      # kw-core's dfl, built from the Zettel of the kw-core input: the zig
+      # builds compile the schemas with it.
+      zigBuilds = system: lib.mapAttrs
+        (name: drv: if name == "zigDeps" || name == "workspace" then drv else inputs.kw-core.kw.withDfl.${system} drv);
+    in
+    base // {
+      packages = lib.mapAttrs zigBuilds base.packages;
+      checks = lib.mapAttrs zigBuilds base.checks;
+      devShells = lib.mapAttrs zigBuilds base.devShells;
+    };
 }

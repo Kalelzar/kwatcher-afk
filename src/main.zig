@@ -119,8 +119,6 @@ pub fn juicyMain(backing: std.mem.Allocator, io: std.Io, environ: *const std.pro
 
     var arena = std.heap.ArenaAllocator.init(try root.allocatorFor("config"));
     defer arena.deinit();
-    try core.metrics.initialize(try root.allocatorFor("metrics"), io, "afk", "1.0.0", "afk", .{});
-    defer core.metrics.deinitialize();
 
     var singleton = SingletonDependencies{};
     defer if (singleton.state) |*s| s.deinit();

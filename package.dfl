@@ -1,0 +1,30 @@
+;;; kwatcher-afk's schemas as a DFL package (zettel docs/package.md): `dfl lock`
+;;; writes pkgdfl.lock, `zig build ztl-lock` zettel.lock. Zettel is the
+;;; vendor/zettel submodule, or the checkout beside this one when this one is
+;;; itself vendored (its own submodules then stay uninitialised): both are
+;;; lazy, so the one not selected need not be there and a Zettel bump leaves
+;;; pkgdfl.lock as it is. The test is of the package file, as an uninitialised
+;;; submodule is an empty directory. build.zig runs this package's project
+;;; compiler to generate the schema modules, with kw-core's schemas as a
+;;; foreign import; kw-core's README.md says how to get dfl.
+
+(module kwatcher-afk:package)
+(require pkgdfl)
+(require std:fs)
+
+(defpackage kwatcher-afk "kwatcher-afk"
+  "kwatcher-afk's heartbeat schemas, versioned on the wire with Zettel."
+  (version "1.1.0")
+  (contents (schema-library)))
+
+(defdependency zettel local "vendor/zettel" :lazy)
+(defdependency sibling-zettel local "../zettel" :lazy)
+
+(defartifact schema "schema" "The schemas.")
+
+(defstep schema-library ()
+  "Compile the schemas with Zettel's runtime."
+  (pkgdfl:compile (schema)
+                  (if (std:fs:exists-p "vendor/zettel/package.dfl") zettel sibling-zettel)))
+
+(export kwatcher-afk schema-library)

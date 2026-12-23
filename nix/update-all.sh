@@ -2,8 +2,7 @@
 # Submodule bump + depsHash refresh in dependency order — thin wrapper over
 # kw-nix's update-fleet.sh, which derives the graph from the submodule tree.
 # COMMITS AND PUSHES in every vendored package repo and this repo — run
-# deliberately. This repo deliberately has no flake.lock; update-fleet.sh
-# keeps it that way (inputs float, only depsHash is maintained in place).
+# deliberately. It also refreshes flake.lock and the depsHash in flake.nix.
 # See update-fleet.sh for flags (--dry-run, --no-build, --no-push, --init).
 #
 #   nix/update-all.sh [flags]

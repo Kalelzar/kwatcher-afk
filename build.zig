@@ -2,7 +2,6 @@ const std = @import("std");
 const builtin = @import("builtin");
 const docgen = @import("kw_docgen").build_docgen;
 const http_template = @import("kw_http_template").build_templates;
-const zettel = @import("zettel");
 
 const App = struct {
     exe_mod: *std.Build.Module,
@@ -21,7 +20,6 @@ fn wireApp(
     include_metrics: bool,
     build_options: *std.Build.Module,
     expose_lib: bool,
-    check_step: ?*std.Build.Step,
 ) App {
     const lib_opts = std.Build.Module.CreateOptions{
         .root_source_file = b.path("src/root.zig"),
@@ -60,24 +58,16 @@ fn wireApp(
     // The entrypoint copy is built explicitly (not derived), so the options module must be
     // wired here rather than relying on `deriveEntrypoint`'s import mirroring.
     exe_mod.addImport("build_options", build_options);
-    // zettel schema codegen: schema/afk.ztl -> the afk-schema module,
-    // compiled against kw-core's schema sources via --import so the whole
-    // tree shares one Context/ZettelError.
-    // Debug for build speed: the schema compiler runs in ~50ms on these
-    // inputs, while a ReleaseSafe build of it costs ~50s of LLVM at the
-    // head of the build graph — and must stay in lockstep with kw-core's
-    // zettel dependency so the two instantiations dedup into one.
-    const zettel_dep = b.dependency("zettel", .{ .optimize = .debug });
-    const core_schema = zettel.SchemaImport{
-        .name = "kw-core-schema",
-        .dir = kw_core_dep.namedLazyPath("schema-dir"),
-        .module = kw_core_dep.module("kw-core-schema"),
-    };
-    const afk_schema = zettel.schemaModule(b, zettel_dep, .{
-        .source_dir = b.path("schema"),
-        .root_module = "kwatcher:afk",
-        .imports = &.{core_schema},
-        .check_step = check_step,
+    // Schema codegen: schema/afk.dfl -> the afk-schema module, by the
+    // project compiler of package.dfl (dfl with Zettel's extension), against
+    // kw-core's schema sources as a foreign import, so the whole tree shares
+    // one Context/ZettelError.
+    const compiler = SchemaCompiler.init(b, kw_core_dep);
+    const afk_schema = compiler.module(.{
+        .name = "afk-schema",
+        .root = "kwatcher:afk",
+        .dir = b.path("schema"),
+        .lockfile = b.path("zettel.lock"),
         .target = target,
         .optimize = optimize,
     });
@@ -173,11 +163,9 @@ pub fn build(b: *std.Build) !void {
     opts.addOption(bool, "ui", ui);
     const build_options = opts.createModule();
 
-    // Created before wireApp so the zettel schema check can hang off it;
-    // the artifact dependencies are attached below.
     const check = b.step("check", "Build without generating artifacts.");
 
-    const app = wireApp(b, target, optimize, ui, include_metrics, build_options, true, check);
+    const app = wireApp(b, target, optimize, ui, include_metrics, build_options, true);
 
     // Artifacts:
     const exe = b.addExecutable(.{
@@ -252,7 +240,7 @@ pub fn build(b: *std.Build) !void {
     const entrypoint: ?*std.Build.Module = if (native)
         null
     else
-        wireApp(b, b.graph.host, optimize, ui, include_metrics, build_options, false, null).exe_mod;
+        wireApp(b, b.graph.host, optimize, ui, include_metrics, build_options, false).exe_mod;
 
     const docs = docgen.wire(b, .{
         .metrics = include_metrics,
@@ -275,20 +263,114 @@ pub fn build(b: *std.Build) !void {
     // still fails the build on regression.
     b.getInstallStep().dependOn(docs.docgen_tests);
 
-    // ZPack layout locking (zettel's ZPACK.md §9): ztl-lock-all / ztl-lock
-    // -Dschema=name:version / ztl-verify. The last is the pre-push gate —
-    // it fails when a locked schema's wire layout drifts from zettel.lock
-    // or a schema version is unlocked. kw-core's schemas are foreign here
-    // and stay kw-core's to lock.
-    const zettel_dep = b.dependency("zettel", .{ .optimize = .debug });
+    // ZPack layout locking (zettel docs/zpack.md §9): ztl-lock locks new
+    // schema versions in zettel.lock; ztl-verify is the pre-push gate, the
+    // strict check, which fails when a locked version's wire layout or closure
+    // drifts from zettel.lock or a version is unlocked. Foreign schemas stay
+    // their owners' to lock.
     const kw_core_dep = b.dependency("kw_core", .{ .metrics = include_metrics, .target = target, .optimize = optimize });
-    zettel.addLockSteps(b, zettel_dep, .{
-        .source_dir = b.path("schema"),
-        .root_module = "kwatcher:afk",
-        .imports = &.{.{
-            .name = "kw-core-schema",
-            .dir = kw_core_dep.namedLazyPath("schema-dir"),
-            .module = kw_core_dep.module("kw-core-schema"),
-        }},
-    });
+    const compiler = SchemaCompiler.init(b, kw_core_dep);
+    const lock = compiler.check("kwatcher-afk ztl-lock", "kwatcher:afk");
+    lock.has_side_effects = true;
+    lock.addArg("--lock");
+    lock.addPassthruArgs();
+    b.step("ztl-lock", "Lock new schema versions in zettel.lock (-- --zettel:relock NAME:V republishes one)").dependOn(&lock.step);
+
+    const verify = compiler.check("kwatcher-afk ztl-verify", "kwatcher:afk");
+    verify.addArg("--zettel:check-locks");
+    verify.expectExitCode(0);
+    b.step("ztl-verify", "Check every schema version is locked in zettel.lock, with its layout and closure").dependOn(&verify.step);
 }
+
+/// Runs the project compiler of this DFL package (package.dfl) through
+/// kw-core's zettel-compile tool. dfl is found when the build runs, in
+/// `zig build --search-prefix DIR`'s DIR/bin, else on PATH.
+const SchemaCompiler = struct {
+    b: *std.Build,
+    kw_core: *std.Build.Dependency,
+    tool: *std.Build.Step.Compile,
+    /// What `dfl compiler` prints: the command of the project compiler, whose
+    /// path is keyed by Zettel's extension sources. pkgdfl.lock doesn't pin
+    /// those (Zettel is a lazy dependency) and no other run has them as
+    /// inputs, so a cached one sees them change by this file.
+    lock_check: std.Build.LazyPath,
+
+    const Schema = struct {
+        name: []const u8,
+        root: []const u8,
+        dir: std.Build.LazyPath,
+        lockfile: std.Build.LazyPath,
+        target: std.Build.ResolvedTarget,
+        optimize: std.lang.Optimize,
+    };
+
+    fn init(b: *std.Build, kw_core: *std.Build.Dependency) SchemaCompiler {
+        const tool = b.addExecutable(.{
+            .name = "zettel-compile",
+            .root_module = b.createModule(.{
+                .root_source_file = kw_core.namedLazyPath("zettel-compile"),
+                .target = b.graph.host,
+                .optimize = .debug,
+            }),
+        });
+        const run = b.addRunArtifact(tool);
+        run.setName("dfl compiler kwatcher-afk (pkgdfl.lock)");
+        run.has_side_effects = true;
+        run.addArg("--command");
+        const lock_check = run.addOutputFileArg("compiler-command");
+        addPackageArgs(b, run);
+        return .{ .b = b, .kw_core = kw_core, .tool = tool, .lock_check = lock_check };
+    }
+
+    fn addPackageArgs(b: *std.Build, run: *std.Build.Step.Run) void {
+        run.addFileArg2(b.findProgramLazy(.{ .names = &.{"dfl"} }), .{ .make_absolute = true });
+        run.addArg(b.graph.zig_exe);
+        run.addDirectoryArg2(b.path("."), .{ .make_absolute = true });
+    }
+
+    fn compile(self: SchemaCompiler, name: []const u8) *std.Build.Step.Run {
+        const b = self.b;
+        const run = b.addRunArtifact(self.tool);
+        run.setName(b.fmt("zettel-compile {s}", .{name}));
+        addPackageArgs(b, run);
+        run.addFileInput(b.path("package.dfl"));
+        run.addFileInput(b.path("pkgdfl.lock"));
+        run.addFileInput(self.lock_check);
+        return run;
+    }
+
+    /// The module generated from the schemas of `options.dir`, checked
+    /// against their lockfile.
+    fn module(self: SchemaCompiler, options: Schema) *std.Build.Module {
+        const b = self.b;
+        const gen = self.compile(options.name);
+        gen.addArgs(&.{ "--cache=off", "--root", options.root });
+        gen.addDirectoryArg(b.addWriteFiles().addCopyDirectory(options.dir, "schema", .{}));
+        gen.addArg("--import");
+        gen.addPrefixedDirectoryArg("kw-core-schema=", self.kw_core.namedLazyPath("schema-dir"));
+        gen.addArg("--zettel:lockfile");
+        gen.addFileArg(options.lockfile);
+        gen.addArg("-o");
+        const generated = b.createModule(.{
+            .root_source_file = gen.addOutputFileArg(b.fmt("{s}.zig", .{options.name})),
+            .target = options.target,
+            .optimize = options.optimize,
+        });
+        generated.addImport("kw-core-schema", self.kw_core.module("kw-core-schema"));
+        generated.addImport("dfl_host", self.kw_core.module("dfl_host"));
+        return generated;
+    }
+
+    /// A check of this package's own schemas and zettel.lock.
+    fn check(self: SchemaCompiler, name: []const u8, root: []const u8) *std.Build.Step.Run {
+        const b = self.b;
+        const run = self.compile(name);
+        run.addArgs(&.{ "--check", "--cache=off", "--root", root });
+        run.addDirectoryArg(b.addWriteFiles().addCopyDirectory(b.path("schema"), "schema", .{}));
+        run.addArg("--import");
+        run.addPrefixedDirectoryArg("kw-core-schema=", self.kw_core.namedLazyPath("schema-dir"));
+        run.addArg("--zettel:lockfile");
+        run.addFileArg(b.path("zettel.lock"));
+        return run;
+    }
+};

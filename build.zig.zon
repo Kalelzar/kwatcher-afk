@@ -24,9 +24,6 @@
     // Once all dependencies are fetched, `zig build` no longer requires
     // internet connectivity.
     .dependencies = .{
-        .zettel = .{
-            .path = "vendor/zettel",
-        },
         .kw_core = .{
             .path = "vendor/core",
         },
@@ -78,6 +75,9 @@
         "build.zig.zon",
         "src",
         "schema",
+        "package.dfl",
+        "pkgdfl.lock",
+        "zettel.lock",
         // For example...
         //"LICENSE",
         //"README.md",

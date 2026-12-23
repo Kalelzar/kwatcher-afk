@@ -12,8 +12,7 @@
 # true); run `git fetch --unshallow` inside a submodule if you need history.
 set -e
 git submodule update --init --jobs 8 --depth 1
-git -C vendor/core     submodule update --init --depth 1 vendor/zettel
-git -C vendor/protocol submodule update --init --depth 1 vendor/zettel
 git -C vendor/kwev     submodule update --init --depth 1 vendor/zstd
+git -C vendor/http     submodule update --init --depth 1 vendor/httpz
 git -C vendor/amqp     submodule update --init --depth 1 vendor/zamqp
 git -C vendor/amqp/vendor/zamqp submodule update --init --depth 1 vendor/rabbitmq-c
