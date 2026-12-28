@@ -49,11 +49,11 @@
       },
       "locked": {
         "exportIgnore": true,
-        "lastModified": 1798441351,
-        "narHash": "sha256-3tHnN/8bWq1ELAkEAMwht74x5V9+uDV3qDzDGDakJL0=",
+        "lastModified": 1798446263,
+        "narHash": "sha256-78vrXwThIG7RO0IX6AoPWn3Yl9pvIfro6Sp7Rjv/TO4=",
         "ref": "v2",
-        "rev": "8089e9b867c082568c355d8803d5b6c4b121876e",
-        "revCount": 3005,
+        "rev": "39079df161fd4868fd7a70c148bab82094a6ecb4",
+        "revCount": 3018,
         "type": "git",
         "url": "ssh://git@git.kalelzar.xyz/kalelzar/kwatcher.git"
       },

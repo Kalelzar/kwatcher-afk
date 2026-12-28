@@ -157,6 +157,7 @@ pub fn build(b: *std.Build) !void {
     const build_static_library = b.option(bool, "lib", "Build a static library object") orelse build_all;
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    const strip = b.option(bool, "strip", "Leave out the debug info, about a quarter of the compile time");
     const ui = b.option(bool, "ui", "Build the private introspection UI into the binary") orelse (optimize == .debug);
 
     const opts = b.addOptions();
@@ -174,6 +175,7 @@ pub fn build(b: *std.Build) !void {
         .use_llvm = true, // Due to https://github.com/ziglang/zig/issues/24181
     });
     if (build_exe) {
+        exe.root_module.strip = strip;
         b.installArtifact(exe);
     }
 
@@ -231,21 +233,23 @@ pub fn build(b: *std.Build) !void {
     // building natively the installed app graph already satisfies that and `docgen.wire`
     // derives the entrypoint from it; for any `-Dtarget`/`-Dcpu` override a dedicated host
     // copy of the app (and host-target backends) is built purely for the generators.
-    const native = target.query.isNative();
+    // The generator only runs while building, for a moment, so it is always built
+    // in debug. It can use the app's own modules if those are native and in debug.
+    const native = target.query.isNative() and optimize == .debug;
     const gen_target = if (native) target else b.graph.host;
 
-    const kw_docgen_amqp = b.dependency("kw_docgen_amqp", .{ .metrics = include_metrics, .target = gen_target, .optimize = optimize }).module("kw-docgen--amqp");
-    const kw_docgen_cron = b.dependency("kw_docgen_cron", .{ .metrics = include_metrics, .target = gen_target, .optimize = optimize }).module("kw-docgen--cron");
+    const kw_docgen_amqp = b.dependency("kw_docgen_amqp", .{ .metrics = include_metrics, .target = gen_target, .optimize = .debug }).module("kw-docgen--amqp");
+    const kw_docgen_cron = b.dependency("kw_docgen_cron", .{ .metrics = include_metrics, .target = gen_target, .optimize = .debug }).module("kw-docgen--cron");
 
     const entrypoint: ?*std.Build.Module = if (native)
         null
     else
-        wireApp(b, b.graph.host, optimize, ui, include_metrics, build_options, false).exe_mod;
+        wireApp(b, b.graph.host, .debug, ui, include_metrics, build_options, false).exe_mod;
 
     const docs = docgen.wire(b, .{
         .metrics = include_metrics,
         .target = gen_target,
-        .optimize = optimize,
+        .optimize = .debug,
         .consumer = app.exe_mod,
         .entrypoint = entrypoint,
         // Kinds without a backend entry (internal, signal) are skipped by the
@@ -256,12 +260,7 @@ pub fn build(b: *std.Build) !void {
         },
     });
 
-    exe.step.dependOn(&docs.docgen_step.step);
-
-    // The docgen-package test suite compiles the whole app graph; it used to
-    // gate the generator exe serially, now it runs as a parallel sibling and
-    // still fails the build on regression.
-    b.getInstallStep().dependOn(docs.docgen_tests);
+    test_step.dependOn(docs.docgen_tests);
 
     // ZPack layout locking (zettel docs/zpack.md §9): ztl-lock locks new
     // schema versions in zettel.lock; ztl-verify is the pre-push gate, the
