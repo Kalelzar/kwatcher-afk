@@ -25,49 +25,49 @@
     // internet connectivity.
     .dependencies = .{
         .kw_core = .{
-            .path = "vendor/core",
+            .path = "vendor/kwatcher/packages/core",
         },
         .kwatcher = .{
-            .path = "vendor/runtime",
+            .path = "vendor/kwatcher/packages/runtime",
         },
         .kw_amqp = .{
-            .path = "vendor/amqp",
+            .path = "vendor/kwatcher/packages/amqp",
         },
         .kw_cache = .{
-            .path = "vendor/cache",
+            .path = "vendor/kwatcher/packages/cache",
         },
         .kw_cron = .{
-            .path = "vendor/cron",
+            .path = "vendor/kwatcher/packages/cron",
         },
         .kw_protocol = .{
-            .path = "vendor/protocol",
+            .path = "vendor/kwatcher/packages/protocol",
         },
         .kw_signal = .{
-            .path = "vendor/signal",
+            .path = "vendor/kwatcher/packages/signal",
         },
         .kw_auth_oidc = .{
-            .path = "vendor/auth-oidc",
+            .path = "vendor/kwatcher/packages/auth-oidc",
         },
         .kw_http_client = .{
-            .path = "vendor/http-client",
+            .path = "vendor/kwatcher/packages/http-client",
         },
         .kw_docgen = .{
-            .path = "vendor/docgen",
+            .path = "vendor/kwatcher/packages/docgen",
         },
         .kw_docgen_amqp = .{
-            .path = "vendor/docgen-amqp",
+            .path = "vendor/kwatcher/packages/docgen-amqp",
         },
         .kw_docgen_cron = .{
-            .path = "vendor/docgen-cron",
+            .path = "vendor/kwatcher/packages/docgen-cron",
         },
         .kw_docgen_http = .{
-            .path = "vendor/docgen-http",
+            .path = "vendor/kwatcher/packages/docgen-http",
         },
         .kw_http = .{
-            .path = "vendor/http",
+            .path = "vendor/kwatcher/packages/http",
         },
         .kw_http_template = .{
-            .path = "vendor/kw-http-template",
+            .path = "vendor/kwatcher/packages/kw-http-template",
         },
     },
     .paths = .{

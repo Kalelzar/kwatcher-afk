@@ -6,66 +6,88 @@ on:
     tags:
       - '*'
 jobs:
-  build:
-    runs-on: docker
+  # Runs on the host, with its nix-daemon (infra common/forgejo-runner.nix).
+  # No actions/checkout or other JavaScript actions: Node can't start in the
+  # runner's sandbox, and Nix fetches the sources itself.
+  # Any machine can take any platform, and tests that passed on one are skipped
+  # on the others (kwatcher's nix/README.md).
+  test:
+    runs-on: nix
     strategy:
       fail-fast: false
       matrix:
-        targets:
-          - aarch64-linux-gnu
-          - x86_64-linux-gnu
-          - x86_64-windows
-    container:
-      image: git.kalelzar.xyz/kalelzar/kwatcher-build:0.3-alpine-25.5
-      credentials:
-        username: ${{secrets.USER}}
-        password: ${{secrets.TOKEN}}
+        platform:
+          - aarch64
+          - x86_64
+    env:
+      # The same source as infra's flake input, so that the store paths are the
+      # ones a deploy asks for. A build of the checkout (.#) has others.
+      FLAKE: git+ssh://git@git.kalelzar.xyz/${{forge.repository}}.git?exportIgnore=1&ref=${{forge.ref}}&rev=${{forge.sha}}
+      # The flake inputs are ssh:// URLs, with and without a user.
+      GIT_CONFIG_COUNT: 2
+      GIT_CONFIG_KEY_0: url.https://oauth2:${{secrets.FETCH_TOKEN}}@git.kalelzar.xyz/.insteadOf
+      GIT_CONFIG_VALUE_0: ssh://git@git.kalelzar.xyz/
+      GIT_CONFIG_KEY_1: url.https://oauth2:${{secrets.FETCH_TOKEN}}@git.kalelzar.xyz/.insteadOf
+      GIT_CONFIG_VALUE_1: ssh://git.kalelzar.xyz/
+    steps:
+      - name: Test
+        run: |
+          system="$(nix eval --raw --impure --expr builtins.currentSystem)"
+          nix-fast-build --no-nom --skip-cached --eval-workers 1 --flake "$FLAKE#legacyPackages.$system.ci.${{matrix.platform}}"
+
+  build:
+    needs: test
+    runs-on: nix
+    env:
+      # The same source as infra's flake input, so that the store paths are the
+      # ones a deploy asks for. A build of the checkout (.#) has others.
+      FLAKE: git+ssh://git@git.kalelzar.xyz/${{forge.repository}}.git?exportIgnore=1&ref=${{forge.ref}}&rev=${{forge.sha}}
+      # The flake inputs are ssh:// URLs, with and without a user.
+      GIT_CONFIG_COUNT: 2
+      GIT_CONFIG_KEY_0: url.https://oauth2:${{secrets.FETCH_TOKEN}}@git.kalelzar.xyz/.insteadOf
+      GIT_CONFIG_VALUE_0: ssh://git@git.kalelzar.xyz/
+      GIT_CONFIG_KEY_1: url.https://oauth2:${{secrets.FETCH_TOKEN}}@git.kalelzar.xyz/.insteadOf
+      GIT_CONFIG_VALUE_1: ssh://git.kalelzar.xyz/
     outputs:
       version: ${{ steps.set-version.outputs.version }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          token: ${{secrets.FETCH_TOKEN}}
-      - name: Bootstrap submodules
-        run: |
-          git config --global url."https://oauth2:${{secrets.FETCH_TOKEN}}@git.kalelzar.xyz/".insteadOf "https://git.kalelzar.xyz/"
-          ./bootstrap.sh
-      - name: Get Zig
-        uses: https://github.com/mlugg/setup-zig@v2
-        with:
-          cache-key: ${{ matrix.targets }}
-      - name: Get dfl
-        # The dfl Zettel pins, which compiles the schemas: built from
-        # Zettel's vendor/dataflow-lisp submodule.
-        run: |
-          git -C vendor/zettel submodule update --init --depth 1 vendor/dataflow-lisp
-          cd vendor/zettel/vendor/dataflow-lisp && zig build install -p "$HOME/.local/dfl"
       - name: Set Version
         id: set-version
         run: |
-          version="$(cat build.zig.zon | grep "\.version" | sed -E 's/.*"(.*)".*/\1/')"
-          echo "Version: $version"
+          system="$(nix eval --raw --impure --expr builtins.currentSystem)"
+          version="$(nix eval --raw "$FLAKE#packages.$system.default.version")"
+          echo "Version: $version on $system"
+          echo "system=$system" >> $FORGEJO_OUTPUT
           echo "version=$version" >> $FORGEJO_OUTPUT
       - name: Build
-        run: zig build -Dexe -Doptimize=ReleaseFast -Dtarget=${{matrix.targets}} --summary all --search-prefix "$HOME/.local/dfl"
-      - name: Publish
+        # The outputs of the runner's own system: a Pi can't build x86_64 ones.
         run: |
-          version="$(cat build.zig.zon | grep "\.version" | sed -E 's/.*"(.*)".*/\1/')"
-          commit="${{forge.sha}}"
+          packages="$FLAKE#packages.${{ steps.set-version.outputs.system }}"
+          build() {
+            out="$(nix build -L --no-link --print-out-paths "$packages.$1")"
+            tar -C "$out/bin" --mode=u+w -cf "kwatcher-afk-$2.tar" .
+            xz "kwatcher-afk-$2.tar"
+          }
+          build cross-aarch64 aarch64-linux-gnu
+          build cross-x86_64 x86_64-linux-gnu
+          build cross-windows x86_64-windows
+          ls -l *.tar.xz
+      - name: Publish
+        env:
+          REGISTRY_USER: ${{secrets.USER}}
+          REGISTRY_TOKEN: ${{secrets.TOKEN}}
+        run: |
           if [ "${{forge.ref_type}}" = "tag" ]; then
             packageVersion="${{forge.ref_name}}"
           else
-            packageVersion="$version+$commit"
+            packageVersion="${{ steps.set-version.outputs.version }}+${{forge.sha}}"
           fi
-          tarball="kwatcher-afk-${{ matrix.targets }}.tar"
-          cd zig-out/bin
-          tar -cf "../../$tarball" .
-          cd ../..
-          xz "$tarball"
-          curl --user ${{secrets.USER}}:${{secrets.TOKEN}} \
-               --upload-file "$tarball.xz" \
-               "https://git.kalelzar.xyz/api/packages/${{secrets.USER}}/generic/kwatcher-afk/${packageVersion}/$tarball.xz"
+          for tarball in *.tar.xz; do
+            # Through a file descriptor: other users of the host can read arguments.
+            curl --fail --show-error --config <(printf 'user = "%s:%s"\n' "$REGISTRY_USER" "$REGISTRY_TOKEN") \
+                 --upload-file "$tarball" \
+                 "https://git.kalelzar.xyz/api/packages/$REGISTRY_USER/generic/kwatcher-afk/${packageVersion}/$tarball"
+          done
 
   push:
     needs: build

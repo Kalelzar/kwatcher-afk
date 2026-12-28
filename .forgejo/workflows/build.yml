@@ -3,33 +3,49 @@ on:
   pull_request:
     types: [opened, synchronize, reopened]
 jobs:
-  build:
-    runs-on: docker
-    container:
-      image: git.kalelzar.xyz/kalelzar/kwatcher-build:0.3-alpine-25.5
-      credentials:
-        username: ${{secrets.USER}}
-        password: ${{secrets.TOKEN}}
+  # Runs on the host, with its nix-daemon (infra common/forgejo-runner.nix).
+  # No actions/checkout or other JavaScript actions: Node can't start in the
+  # runner's sandbox, and Nix fetches the sources itself.
+  # Any machine can take any platform, and tests that passed on one are skipped
+  # on the others (kwatcher's nix/README.md).
+  test:
+    runs-on: nix
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - aarch64
+          - x86_64
+    env:
+      # The same source as infra's flake input, so that the store paths are the
+      # ones a deploy asks for. A build of the checkout (.#) has others.
+      FLAKE: git+ssh://git@git.kalelzar.xyz/${{forge.repository}}.git?exportIgnore=1&ref=${{forge.ref}}&rev=${{forge.sha}}
+      # The flake inputs are ssh:// URLs, with and without a user.
+      GIT_CONFIG_COUNT: 2
+      GIT_CONFIG_KEY_0: url.https://oauth2:${{secrets.FETCH_TOKEN}}@git.kalelzar.xyz/.insteadOf
+      GIT_CONFIG_VALUE_0: ssh://git@git.kalelzar.xyz/
+      GIT_CONFIG_KEY_1: url.https://oauth2:${{secrets.FETCH_TOKEN}}@git.kalelzar.xyz/.insteadOf
+      GIT_CONFIG_VALUE_1: ssh://git.kalelzar.xyz/
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          token: ${{secrets.FETCH_TOKEN}}
-      - name: Bootstrap submodules
-        run: |
-          git config --global url."https://oauth2:${{secrets.FETCH_TOKEN}}@git.kalelzar.xyz/".insteadOf "https://git.kalelzar.xyz/"
-          ./bootstrap.sh
-      - name: Get Zig
-        uses: https://github.com/mlugg/setup-zig@v2
-      - name: Get dfl
-        # The dfl Zettel pins, which compiles the schemas: built from
-        # Zettel's vendor/dataflow-lisp submodule.
-        run: |
-          git -C vendor/zettel submodule update --init --depth 1 vendor/dataflow-lisp
-          cd vendor/zettel/vendor/dataflow-lisp && zig build install -p "$HOME/.local/dfl"
-      - name: Check
-        run: zig build check --summary all --search-prefix "$HOME/.local/dfl"
       - name: Test
-        run: zig build test --summary all --search-prefix "$HOME/.local/dfl"
+        run: |
+          system="$(nix eval --raw --impure --expr builtins.currentSystem)"
+          nix-fast-build --no-nom --skip-cached --eval-workers 1 --flake "$FLAKE#legacyPackages.$system.ci.${{matrix.platform}}"
 
-
+  windows:
+    runs-on: nix
+    env:
+      # The same source as infra's flake input, so that the store paths are the
+      # ones a deploy asks for. A build of the checkout (.#) has others.
+      FLAKE: git+ssh://git@git.kalelzar.xyz/${{forge.repository}}.git?exportIgnore=1&ref=${{forge.ref}}&rev=${{forge.sha}}
+      # The flake inputs are ssh:// URLs, with and without a user.
+      GIT_CONFIG_COUNT: 2
+      GIT_CONFIG_KEY_0: url.https://oauth2:${{secrets.FETCH_TOKEN}}@git.kalelzar.xyz/.insteadOf
+      GIT_CONFIG_VALUE_0: ssh://git@git.kalelzar.xyz/
+      GIT_CONFIG_KEY_1: url.https://oauth2:${{secrets.FETCH_TOKEN}}@git.kalelzar.xyz/.insteadOf
+      GIT_CONFIG_VALUE_1: ssh://git.kalelzar.xyz/
+    steps:
+      - name: Build
+        run: |
+          system="$(nix eval --raw --impure --expr builtins.currentSystem)"
+          nix build -L --no-link "$FLAKE#packages.$system.cross-windows"

@@ -10,21 +10,18 @@
 
 (module kwatcher-afk:package)
 (require pkgdfl)
-(require std:fs)
 
 (defpackage kwatcher-afk "kwatcher-afk"
   "kwatcher-afk's heartbeat schemas, versioned on the wire with Zettel."
   (version "1.1.0")
   (contents (schema-library)))
 
-(defdependency zettel local "vendor/zettel" :lazy)
-(defdependency sibling-zettel local "../zettel" :lazy)
+(defdependency zettel local "vendor/kwatcher/packages/zettel" :lazy)
 
 (defartifact schema "schema" "The schemas.")
 
 (defstep schema-library ()
   "Compile the schemas with Zettel's runtime."
-  (pkgdfl:compile (schema)
-                  (if (std:fs:exists-p "vendor/zettel/package.dfl") zettel sibling-zettel)))
+  (pkgdfl:compile (schema) zettel))
 
 (export kwatcher-afk schema-library)
