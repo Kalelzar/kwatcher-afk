@@ -35,8 +35,9 @@ jobs:
           system="$(nix eval --raw --impure --expr builtins.currentSystem)"
           nix-fast-build --no-nom --skip-cached --eval-workers 1 --flake "$FLAKE#legacyPackages.$system.ci.${{matrix.platform}}"
 
-  build:
-    needs: test
+  # What the docs generator writes is the same for every target, so it is made
+  # once and the builds below take it.
+  docs:
     runs-on: nix
     env:
       # The same source as infra's flake input, so that the store paths are the
@@ -57,20 +58,44 @@ jobs:
           system="$(nix eval --raw --impure --expr builtins.currentSystem)"
           version="$(nix eval --raw "$FLAKE#packages.$system.default.version")"
           echo "Version: $version on $system"
-          echo "system=$system" >> $FORGEJO_OUTPUT
           echo "version=$version" >> $FORGEJO_OUTPUT
-      - name: Build
-        # The outputs of the runner's own system: a Pi can't build x86_64 ones.
+      - name: Docs
         run: |
-          packages="$FLAKE#packages.${{ steps.set-version.outputs.system }}"
-          build() {
-            out="$(nix build -L --no-link --print-out-paths "$packages.$1")"
-            tar -C "$out/bin" --mode=u+w -cf "kwatcher-afk-$2.tar" .
-            xz "kwatcher-afk-$2.tar"
-          }
-          build cross-aarch64 aarch64-linux-gnu
-          build cross-x86_64 x86_64-linux-gnu
-          build cross-windows x86_64-windows
+          system="$(nix eval --raw --impure --expr builtins.currentSystem)"
+          nix build -L --no-link --print-out-paths "$FLAKE#packages.$system.docs"
+
+  # A job per target, for as many machines as are free.
+  build:
+    needs: [docs, test]
+    runs-on: nix
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: aarch64
+            target: aarch64-linux-gnu
+          - platform: x86_64
+            target: x86_64-linux-gnu
+          - platform: windows
+            target: x86_64-windows
+    env:
+      # The same source as infra's flake input, so that the store paths are the
+      # ones a deploy asks for. A build of the checkout (.#) has others.
+      FLAKE: git+ssh://git@git.kalelzar.xyz/${{forge.repository}}.git?exportIgnore=1&ref=${{forge.ref}}&rev=${{forge.sha}}
+      # The flake inputs are ssh:// URLs, with and without a user.
+      GIT_CONFIG_COUNT: 2
+      GIT_CONFIG_KEY_0: url.https://oauth2:${{secrets.FETCH_TOKEN}}@git.kalelzar.xyz/.insteadOf
+      GIT_CONFIG_VALUE_0: ssh://git@git.kalelzar.xyz/
+      GIT_CONFIG_KEY_1: url.https://oauth2:${{secrets.FETCH_TOKEN}}@git.kalelzar.xyz/.insteadOf
+      GIT_CONFIG_VALUE_1: ssh://git.kalelzar.xyz/
+    steps:
+      - name: Build
+        # The output of the runner's own system: a Pi can't build x86_64 ones.
+        run: |
+          system="$(nix eval --raw --impure --expr builtins.currentSystem)"
+          out="$(nix build -L --no-link --print-out-paths "$FLAKE#packages.$system.cross-${{matrix.platform}}")"
+          tar -C "$out/bin" --mode=u+w -cf "kwatcher-afk-${{matrix.target}}.tar" .
+          xz "kwatcher-afk-${{matrix.target}}.tar"
           ls -l *.tar.xz
       - name: Publish
         env:
@@ -80,7 +105,7 @@ jobs:
           if [ "${{forge.ref_type}}" = "tag" ]; then
             packageVersion="${{forge.ref_name}}"
           else
-            packageVersion="${{ steps.set-version.outputs.version }}+${{forge.sha}}"
+            packageVersion="${{ needs.docs.outputs.version }}+${{forge.sha}}"
           fi
           for tarball in *.tar.xz; do
             # Through a file descriptor: other users of the host can read arguments.
@@ -90,7 +115,7 @@ jobs:
           done
 
   push:
-    needs: build
+    needs: [docs, build]
     runs-on: docker
     container:
       image: git.kalelzar.xyz/kalelzar/kwatcher-build:0.3-alpine-25.5
@@ -117,7 +142,7 @@ jobs:
       - name: Update index
         id: update-index
         run: |
-          version="${{ needs.build.outputs.version }}"
+          version="${{ needs.docs.outputs.version }}"
           commit="${{forge.sha}}"
           package_name="$(echo "${{ forge.repository }}" | cut -d'/' -f2-)"
           pkg_type=dev
